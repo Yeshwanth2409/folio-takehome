@@ -4,10 +4,19 @@ require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/../lib/layout.php';
 
 $staff = current_staff();
-$docId = (int) ($_GET['doc'] ?? 0);
-$stmt = db()->prepare('SELECT * FROM documents WHERE id = ?');
-$stmt->execute([$docId]);
-$doc = $stmt->fetch();
+$docParam = (string) ($_GET['doc'] ?? '');
+
+if ($docParam === '') {
+    $doc = false;
+} elseif (ctype_digit($docParam)) {
+    $stmt = db()->prepare('SELECT * FROM documents WHERE id = ?');
+    $stmt->execute([(int) $docParam]);
+    $doc = $stmt->fetch();
+} else {
+    $stmt = db()->prepare('SELECT * FROM documents WHERE slug = ?');
+    $stmt->execute([$docParam]);
+    $doc = $stmt->fetch();
+}
 
 if (!$doc) {
     http_response_code(404);
@@ -37,6 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $shareId = (int) db()->lastInsertId();
         audit_log('create', 'share', $shareId, [
             'document_id' => $doc['id'],
+            'document_slug' => $doc['slug'],
             'recipient_email' => $email,
         ]);
         $created_token = $token;

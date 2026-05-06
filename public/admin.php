@@ -2,6 +2,7 @@
 
 require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/../lib/layout.php';
+require __DIR__ . '/../lib/slug.php';
 
 $staff = current_staff();
 $error = null;
@@ -13,16 +14,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($title === '' || $body === '') {
         $error = 'Title and body are required.';
     } else {
+        $slug = unique_slug(db(), $title);
         $stmt = db()->prepare('
-            INSERT INTO documents (title, body, created_by)
-            VALUES (?, ?, ?)
+            INSERT INTO documents (title, body, slug, created_by)
+            VALUES (?, ?, ?, ?)
         ');
-        $stmt->execute([$title, $body, $staff['id']]);
+        try {
+            $stmt->execute([$title, $body, $slug, $staff['id']]);
+        } catch (PDOException $e) {
+            // Rare race: another insert grabbed the same -N candidate
+            // between our SELECT and INSERT. Recompute and retry once.
+            if ($e->getCode() === '23000' && strpos($e->getMessage(), 'documents.slug') !== false) {
+                $slug = unique_slug(db(), $title);
+                $stmt->execute([$title, $body, $slug, $staff['id']]);
+            } else {
+                throw $e;
+            }
+        }
         $docId = (int) db()->lastInsertId();
 
-        audit_log('create', 'document', $docId, ['title' => $title]);
+        audit_log('create', 'document', $docId, ['title' => $title, 'slug' => $slug]);
 
-        header('Location: /admin.php?created=' . $docId);
+        header('Location: /admin.php?created=' . $slug);
         exit;
     }
 }
@@ -41,7 +54,7 @@ render_header('Admin', $staff);
 <p class="page-subtitle">Create documents and generate share links for recipients.</p>
 
 <?php if (!empty($_GET['created'])): ?>
-    <div class="banner banner-success">Document #<?= (int) $_GET['created'] ?> created.</div>
+    <div class="banner banner-success">Document "<?= h($_GET['created']) ?>" created.</div>
 <?php endif ?>
 
 <?php if ($error): ?>
@@ -71,7 +84,7 @@ render_header('Admin', $staff);
         <table class="data">
             <thead>
                 <tr>
-                    <th>ID</th>
+                    <th>Slug</th>
                     <th>Title</th>
                     <th>Creator</th>
                     <th>Created</th>
@@ -81,11 +94,11 @@ render_header('Admin', $staff);
             <tbody>
                 <?php foreach ($docs as $d): ?>
                     <tr>
-                        <td class="id">#<?= (int) $d['id'] ?></td>
+                        <td class="id"><?= h($d['slug']) ?></td>
                         <td><?= h($d['title']) ?></td>
                         <td><?= h($d['creator_name']) ?></td>
                         <td><?= h($d['created_at']) ?></td>
-                        <td><a href="/share.php?doc=<?= (int) $d['id'] ?>" class="btn-link">Create share →</a></td>
+                        <td><a href="/share.php?doc=<?= h($d['slug']) ?>" class="btn-link">Create share →</a></td>
                     </tr>
                 <?php endforeach ?>
             </tbody>
