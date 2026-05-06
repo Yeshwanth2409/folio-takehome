@@ -44,5 +44,15 @@ test('seeded share link resolves to the seeded document', function () {
     assert_true($row['title'] === 'Welcome Packet', 'unexpected title: ' . var_export($row['title'], true));
 });
 
+test('schema_migrations table exists after seeding', function () {
+    $stmt = db()->prepare("
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name = 'schema_migrations'
+    ");
+    $stmt->execute();
+    $row = $stmt->fetch();
+    assert_true($row !== false, 'expected schema_migrations table to exist');
+});
+
 echo "\n{$pass} passed, {$fail} failed.\n";
 exit($fail > 0 ? 1 : 0);
