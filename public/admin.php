@@ -56,12 +56,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$docs = db()->query('
+$q = trim($_GET['q'] ?? '');
+
+$sql = '
     SELECT d.*, s.name AS creator_name
     FROM documents d
     JOIN staff s ON s.id = d.created_by
-    ORDER BY d.created_at DESC
-')->fetchAll();
+';
+$params = [];
+
+if ($q !== '') {
+    $sql .= " WHERE d.title LIKE ? ESCAPE '\\'";
+    $params[] = '%' . addcslashes($q, '\\%_') . '%';
+}
+
+$sql .= ' ORDER BY d.created_at DESC';
+
+$stmt = db()->prepare($sql);
+$stmt->execute($params);
+$docs = $stmt->fetchAll();
 
 render_header('Admin', $staff);
 ?>
@@ -99,7 +112,16 @@ render_header('Admin', $staff);
 
 <section class="card">
     <h2 class="card-title">Documents</h2>
-    <?php if (empty($docs)): ?>
+
+    <form method="get">
+        <input type="search" name="q" placeholder="Search by title"
+               value="<?= h($q) ?>" aria-label="Search documents by title">
+        <button type="submit" class="btn">Search</button>
+    </form>
+
+    <?php if (empty($docs) && $q !== ''): ?>
+        <p class="empty">No documents match "<?= h($q) ?>".</p>
+    <?php elseif (empty($docs)): ?>
         <p class="empty">No documents yet.</p>
     <?php else: ?>
         <table class="data">

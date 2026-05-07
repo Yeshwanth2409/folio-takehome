@@ -176,5 +176,58 @@ test('chicago_to_utc converts Central wall-clock to UTC during CDT', function ()
         'expected 2026-06-15 19:30:00 (CDT offset = 5h), got ' . var_export($result, true));
 });
 
+test('search by title substring matches existing documents', function () {
+    $stmt = db()->prepare("
+        SELECT title FROM documents
+        WHERE title LIKE ? ESCAPE '\\'
+        ORDER BY created_at DESC
+    ");
+    $stmt->execute(['%' . addcslashes('welcome', '\\%_') . '%']);
+    $titles = array_column($stmt->fetchAll(), 'title');
+    assert_true(in_array('Welcome Packet', $titles, true),
+        'expected match for "welcome", got ' . var_export($titles, true));
+});
+
+test('search returns empty when nothing matches', function () {
+    $stmt = db()->prepare("
+        SELECT title FROM documents
+        WHERE title LIKE ? ESCAPE '\\'
+    ");
+    $stmt->execute(['%' . addcslashes('zzznothing', '\\%_') . '%']);
+    $rows = $stmt->fetchAll();
+    assert_true(count($rows) === 0,
+        'expected zero matches, got ' . count($rows));
+});
+
+test('empty q returns all documents (no WHERE clause)', function () {
+    $rows = db()->query('SELECT title FROM documents')->fetchAll();
+    $titles = array_column($rows, 'title');
+    assert_true(count($rows) > 0, 'expected at least one document');
+    assert_true(in_array('Welcome Packet', $titles, true),
+        'expected the seeded doc in the unfiltered list');
+});
+
+test('LIKE metacharacters in search are escaped, not treated as wildcards', function () {
+    $pdo = db();
+    $pdo->exec("
+        INSERT INTO documents (title, body, slug, created_by) VALUES
+            ('100% off sale', 'body', 'percent-off-sale', 1),
+            ('100abc unrelated', 'body', 'abc-unrelated', 1)
+    ");
+
+    $q = '100%';
+    $stmt = $pdo->prepare("
+        SELECT title FROM documents
+        WHERE title LIKE ? ESCAPE '\\'
+    ");
+    $stmt->execute(['%' . addcslashes($q, '\\%_') . '%']);
+    $titles = array_column($stmt->fetchAll(), 'title');
+
+    assert_true(in_array('100% off sale', $titles, true),
+        'expected literal "100%" to match its title');
+    assert_true(!in_array('100abc unrelated', $titles, true),
+        'should NOT match "100abc unrelated" — % was treated as wildcard');
+});
+
 echo "\n{$pass} passed, {$fail} failed.\n";
 exit($fail > 0 ? 1 : 0);

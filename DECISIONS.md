@@ -138,3 +138,59 @@ body is withheld. Specifically does NOT show *when* the document will
 become available — exposing `publish_at` to anyone holding the token is a
 small but unnecessary privacy leak. Recipient sees "isn't available yet,
 please check back later" and nothing more.
+
+---
+
+## D4 — Title search: LIKE substring with escaped metacharacters
+
+**Decision.** A `?q=` GET param on `admin.php` filters the documents list
+by title using `LIKE '%' || ? || '%' ESCAPE '\'`, with
+`addcslashes($q, '\\%_')` neutralizing LIKE metacharacters in the user
+input. Empty/missing `q` builds no WHERE clause at all. Search is
+**title only** — body content is not searched.
+
+**Why title only.** Body search has fundamentally different UX
+implications: long multi-paragraph content needs snippet generation and
+hit highlighting to be useful, and `LIKE '%term%'` over body text would
+surface documents without any indication of *where* the match lives. The
+right tool for body search is SQLite FTS5, which has its own DDL and
+ranking semantics — out of scope for a 3-hour exercise. Title-only matches
+the "share by name" framing in the README.
+
+**Why LIKE rather than FTS5.** SQLite FTS5 would be the right call for a
+real product, but it requires a separate virtual table, sync triggers
+from the canonical `documents` table, tokenizer choices (unicode61,
+porter, trigram), and ranking strategy decisions. For a small admin
+search box on a fixed table whose row count is bounded by staff
+productivity (not user-generated content), `LIKE` is adequate and ships
+in one query. If the product scales to body search or to thousands of
+documents, FTS5 is the upgrade path.
+
+**Why `addcslashes` for escaping.** It's the standard PHP idiom for LIKE
+metacharacter escaping and handles backslash, `%`, and `_` uniformly.
+Alternatives — `str_replace` chains or regex substitution — either miss
+edge cases (forgetting one of the three chars) or introduce more failure
+surface. The `ESCAPE '\'` clause tells SQLite to treat backslash as the
+escape character, matching the PHP-side escape produced by `addcslashes`.
+
+**Why no WHERE clause when q is empty.** `WHERE title LIKE '%%'` would
+match everything anyway, but it's still a query the planner has to
+evaluate and a parameter it has to bind. More importantly, it makes the
+SQL noisier for no behavioral gain. Building the WHERE conditionally
+keeps the empty-q query identical to the pre-Phase-4 listing query.
+
+**Empty states.** Three branches:
+
+1. q is set, no matches → `No documents match "<q>".`
+2. q is empty AND no documents exist → existing `No documents yet.`
+3. otherwise → render the table.
+
+The distinction between (1) and (2) is important UX: "no matches" implies
+the user should refine the query; "no documents yet" implies they should
+create one. Conflating them under a generic "empty" message would be
+unhelpful.
+
+**No highlighting.** Match terms are not visually highlighted in the
+results. Highlighting requires either client-side JS (out of step with
+the rest of this app, which has no JS) or server-side `<mark>` injection
+with careful HTML-escape interleaving. Out of scope.
