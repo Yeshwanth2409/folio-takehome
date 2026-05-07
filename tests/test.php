@@ -2,6 +2,7 @@
 
 require __DIR__ . '/../lib/bootstrap.php';
 require __DIR__ . '/../lib/slug.php';
+require __DIR__ . '/../lib/timezone.php';
 
 system('php ' . escapeshellarg(__DIR__ . '/../seed.php') . ' > /dev/null', $rc);
 if ($rc !== 0) {
@@ -93,6 +94,86 @@ test('seeded document is findable by both slug and integer id', function () {
     $byId = $stmt->fetch();
     assert_true($byId !== false, 'expected lookup by id to find the seeded doc');
     assert_true($bySlug['id'] === $byId['id'], 'slug and id lookups should resolve to the same doc');
+});
+
+test('document with future publish_at is hidden via the visibility query', function () {
+    $pdo = db();
+    $stmt = $pdo->prepare('
+        INSERT INTO documents (title, body, slug, publish_at, created_by)
+        VALUES (?, ?, ?, ?, 1)
+    ');
+    $stmt->execute(['Future Doc', 'body', 'future-doc', '2099-01-01 00:00:00']);
+    $docId = (int) $pdo->lastInsertId();
+
+    $token = 'tok-future-' . random_token(2);
+    $share = $pdo->prepare('INSERT INTO shares (document_id, token, recipient_email) VALUES (?, ?, ?)');
+    $share->execute([$docId, $token, 'r@example.com']);
+
+    $q = $pdo->prepare("
+        SELECT CASE WHEN d.publish_at IS NULL OR d.publish_at <= datetime('now')
+                    THEN 1 ELSE 0 END AS is_visible
+        FROM shares s
+        JOIN documents d ON d.id = s.document_id
+        WHERE s.token = ?
+    ");
+    $q->execute([$token]);
+    $row = $q->fetch();
+    assert_true($row !== false, 'expected the share to resolve');
+    assert_true((int) $row['is_visible'] === 0,
+        'expected is_visible=0 for future date, got ' . var_export($row['is_visible'], true));
+});
+
+test('document with past publish_at is visible via the visibility query', function () {
+    $pdo = db();
+    $stmt = $pdo->prepare('
+        INSERT INTO documents (title, body, slug, publish_at, created_by)
+        VALUES (?, ?, ?, ?, 1)
+    ');
+    $stmt->execute(['Past Doc', 'body', 'past-doc', '2000-01-01 00:00:00']);
+    $docId = (int) $pdo->lastInsertId();
+
+    $token = 'tok-past-' . random_token(2);
+    $share = $pdo->prepare('INSERT INTO shares (document_id, token, recipient_email) VALUES (?, ?, ?)');
+    $share->execute([$docId, $token, 'r@example.com']);
+
+    $q = $pdo->prepare("
+        SELECT CASE WHEN d.publish_at IS NULL OR d.publish_at <= datetime('now')
+                    THEN 1 ELSE 0 END AS is_visible
+        FROM shares s
+        JOIN documents d ON d.id = s.document_id
+        WHERE s.token = ?
+    ");
+    $q->execute([$token]);
+    $row = $q->fetch();
+    assert_true($row !== false, 'expected the share to resolve');
+    assert_true((int) $row['is_visible'] === 1,
+        'expected is_visible=1 for past date, got ' . var_export($row['is_visible'], true));
+});
+
+test('document with NULL publish_at is visible via the visibility query', function () {
+    $pdo = db();
+    $tokenStmt = $pdo->query('SELECT token FROM shares WHERE document_id = 1 LIMIT 1');
+    $token = $tokenStmt->fetchColumn();
+    assert_true($token !== false, 'expected the seeded share token');
+
+    $q = $pdo->prepare("
+        SELECT CASE WHEN d.publish_at IS NULL OR d.publish_at <= datetime('now')
+                    THEN 1 ELSE 0 END AS is_visible
+        FROM shares s
+        JOIN documents d ON d.id = s.document_id
+        WHERE s.token = ?
+    ");
+    $q->execute([$token]);
+    $row = $q->fetch();
+    assert_true($row !== false, 'expected the seeded share to resolve');
+    assert_true((int) $row['is_visible'] === 1,
+        'NULL publish_at should be visible, got ' . var_export($row['is_visible'], true));
+});
+
+test('chicago_to_utc converts Central wall-clock to UTC during CDT', function () {
+    $result = chicago_to_utc('2026-06-15T14:30');
+    assert_true($result === '2026-06-15 19:30:00',
+        'expected 2026-06-15 19:30:00 (CDT offset = 5h), got ' . var_export($result, true));
 });
 
 echo "\n{$pass} passed, {$fail} failed.\n";

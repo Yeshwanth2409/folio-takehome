@@ -82,3 +82,59 @@ on every container start, so the slug-aware INSERT in `seed.php` *is*
 the backfill. If we ever moved to a persistent dev DB, a one-line
 `UPDATE documents SET slug = ... WHERE slug IS NULL` follow-up
 migration would suffice — but we're not there.
+
+---
+
+## D3 — Scheduled publishing: UTC storage, Chicago I/O, SQL-side visibility
+
+**Decision.** New nullable column `documents.publish_at` (TEXT). NULL means
+"visible immediately"; a non-NULL value is a UTC timestamp in
+`YYYY-MM-DD HH:MM:SS` format, matching the schema's existing `datetime('now')`
+convention. Visibility is decided in SQL via
+`publish_at IS NULL OR publish_at <= datetime('now')` so all timestamp
+comparisons happen in the same UTC namespace.
+
+**Why UTC storage.** Per CLAUDE.md, the schema's `created_at` uses
+`datetime('now')` (UTC); mixing `date('Y-m-d H:i:s')` (which respects PHP's
+`America/Chicago` default) would produce stored values in two zones. UTC
+keeps the database self-consistent regardless of where comparisons happen;
+the Chicago wall-clock view is purely a presentation concern.
+
+**Why Chicago wall-clock for I/O.** The HTML `<input type="datetime-local">`
+returns a naked `YYYY-MM-DDTHH:MM` string with no timezone; users typing into
+that field in Folio's product surface think in Central time (per
+`bootstrap.php`'s default tz). Treating the string as Chicago wall-clock and
+converting to UTC at the boundary matches the user's mental model without
+storing anything ambiguous. `DateTime::createFromFormat('Y-m-d\TH:i', $val,
+new DateTimeZone('America/Chicago'))` is used explicitly — `strtotime()` is
+forbidden because its zone behavior depends on the PHP default and silently
+produces wrong values when defaults change.
+
+**Why SQL-side visibility.** Computing visibility in PHP would require a
+second timezone conversion at request time and a third place where the
+comparison rules live. SQL-side keeps the rule in one place, identical to
+how `datetime('now')` is used elsewhere.
+
+**Audit-log entry choice.** `publish_at` is folded into the existing
+`audit_log('create', 'document', ...)` entry's `details` JSON when set —
+it's a property of creation, not a separate event. The stored UTC string is
+what's logged (not the Chicago display string), keeping the audit trail in
+one timezone end-to-end. A standalone `schedule-change` audit entry would
+be appropriate when document editing lands; that work is out of scope for
+this build, and the README's "scheduling changes should be logged"
+requirement is satisfied because scheduling only happens at creation time
+today. Forward-pointing note: when edit lands, `schedule-change` should be
+its own audit entry on the document, not folded into a generic `update`
+event, because the recipient-visibility blast radius of a schedule change
+is materially different from a body-text edit.
+
+**Past-dated input.** Allowed and means "visible now." Validation only
+catches empty (→ NULL) and unparseable input (→ form error). No "in the
+future" check — backdating to satisfy a "this was intended to be live as
+of …" record-keeping use case is reasonable.
+
+**Recipient placeholder content.** Title and `recipient_email` are shown;
+body is withheld. Specifically does NOT show *when* the document will
+become available — exposing `publish_at` to anyone holding the token is a
+small but unnecessary privacy leak. Recipient sees "isn't available yet,
+please check back later" and nothing more.

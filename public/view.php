@@ -5,12 +5,14 @@ require __DIR__ . '/../lib/layout.php';
 
 $token = $_GET['token'] ?? '';
 
-$stmt = db()->prepare('
-    SELECT d.*, s.recipient_email
+$stmt = db()->prepare("
+    SELECT d.*, s.recipient_email,
+           CASE WHEN d.publish_at IS NULL OR d.publish_at <= datetime('now')
+                THEN 1 ELSE 0 END AS is_visible
     FROM shares s
     JOIN documents d ON d.id = s.document_id
     WHERE s.token = ?
-');
+");
 $stmt->execute([$token]);
 $doc = $stmt->fetch();
 
@@ -33,6 +35,10 @@ render_header($doc['title']);
 <h1 class="page-title"><?= h($doc['title']) ?></h1>
 <p class="meta">Shared with <?= h($doc['recipient_email']) ?></p>
 
-<pre class="doc-body"><?= h($doc['body']) ?></pre>
+<?php if (!$doc['is_visible']): ?>
+    <div class="banner banner-error">This document isn't available yet. Please check back later.</div>
+<?php else: ?>
+    <pre class="doc-body"><?= h($doc['body']) ?></pre>
+<?php endif ?>
 
 <?php render_footer(); ?>
